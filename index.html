@@ -1,0 +1,736 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Bataille : 2 armées — 3 bataillons + commandants</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #0b0e14;
+    color: #d7dde6;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  h1 { font-size: 1.1rem; font-weight: 600; margin: 14px 0 4px; letter-spacing: .02em; }
+  #hud {
+    display: flex; gap: 18px; align-items: center;
+    padding: 8px 16px; margin: 6px 0 4px;
+    background: #121826; border: 1px solid #232c3f; border-radius: 10px;
+    font-size: .95rem;
+  }
+  .army { font-variant-numeric: tabular-nums; font-weight: 700; }
+  .blue  { color: #5aa2ff; }
+  .red   { color: #ff6b5e; }
+  #vs { color: #7c8698; font-weight: 600; }
+  #winner { min-width: 200px; text-align: center; font-weight: 700; }
+  #legend {
+    display: flex; gap: 18px; flex-wrap: wrap; justify-content: center;
+    margin: 4px 0 8px; font-size: .82rem; color: #9aa4b5;
+  }
+  #legend b { font-variant-numeric: tabular-nums; color: #d7dde6; }
+  .dot { display: inline-block; width: 9px; height: 9px; margin-right: 5px; vertical-align: baseline; }
+  canvas {
+    background: radial-gradient(circle at 50% 40%, #16202f 0%, #0b0e14 80%);
+    border: 1px solid #232c3f; border-radius: 10px;
+    max-width: 96vw;
+  }
+  #controls {
+    display: flex; gap: 10px; align-items: center;
+    margin: 10px 0 16px; font-size: .9rem;
+  }
+  button {
+    background: #1d2740; color: #d7dde6; border: 1px solid #34415e;
+    padding: 6px 14px; border-radius: 8px; cursor: pointer; font-size: .9rem;
+  }
+  button:hover { background: #263355; }
+  label { display: flex; align-items: center; gap: 6px; color: #9aa4b5; }
+</style>
+</head>
+<body>
+  <h1>Bataille autonome — 2 armées, 3 bataillons + commandants</h1>
+  <div id="hud">
+    <span class="army blue">Bleus : <span id="count-blue">10000</span></span>
+    <span id="vs">VS</span>
+    <span class="army red">Rouges : <span id="count-red">10000</span></span>
+    <span id="winner"></span>
+  </div>
+  <div id="legend">
+    <span style="color:#4f86ff"><span class="dot" style="background:#4f86ff"></span>■ Carré <b id="b0">2999</b> — front, défense</span>
+    <span style="color:#39c7ff"><span class="dot" style="background:#39c7ff"></span>● Rond <b id="b1">2999</b> — flanc, assaut</span>
+    <span style="color:#a45cff"><span class="dot" style="background:#a45cff"></span>▲ Triangle <b id="b2">2999</b> — arc, distance</span>
+    <span style="color:#e0503c"><span class="dot" style="background:#e0503c"></span>■ <b id="r0">2999</b></span>
+    <span style="color:#ff9b3d"><span class="dot" style="background:#ff9b3d"></span>● <b id="r1">2999</b></span>
+    <span style="color:#ff5fa8"><span class="dot" style="background:#ff5fa8"></span>▲ <b id="r2">2999</b></span>
+    <span style="color:#ffe066">★ Commandant : +30% dégâts aux proches (90 px)</span>
+  </div>
+  <canvas id="field" width="1200" height="700"></canvas>
+  <div id="controls">
+    <button id="restart">↺ Rejouer</button>
+    <button id="pause">⏸ Pause</button>
+    <label><input type="checkbox" id="trails"> Traînées</label>
+    <span id="fps" style="color:#7c8698"></span>
+  </div>
+
+<script>
+"use strict";
+
+const TEAM_SIZE     = 9000;
+const BAT_SIZES     = [2999, 2999, 2999];
+const SOLDIER_R     = 1.6;
+const FIGHT_RANGE   = 4.6;
+const HARD_DIST     = 4.4;
+const SEPARATION    = 2.8;
+const SEP_FORCE     = 60;
+const CELL          = 8;
+const SCAN_COOLDOWN = 0.5;
+const AURA_R        = 90;
+const AURA_MULT     = 1.3;
+const MAX_PROJ      = 3000;
+const PROJ_SPEED    = 150;
+const FORM_SP       = 2.6;
+const TAU = Math.PI * 2;
+const UNIT_R = 2.2;
+
+const BAT_STATS = [
+  { hp: 160, def: 0.45, dmg: 11, range: FIGHT_RANGE, cd: 0.55, speed: 30, scanR: 4, ranged: false },
+  { hp: 115, def: 0.90, dmg: 21, range: FIGHT_RANGE, cd: 0.35, speed: 58, scanR: 7, ranged: false },
+  { hp:  55, def: 1.15, dmg: 10, range: 70,          cd: 1.40, speed: 40, scanR: 8, ranged: true  },
+];
+const CMD_STATS = { hp: 1000, def: 0.4, dmg: 30, range: FIGHT_RANGE, cd: 0.5, speed: 40, scanR: 4, ranged: false };
+
+const COLORS = {
+  0: { bats: ["#4f86ff", "#39c7ff", "#a45cff"], proj: "rgba(190,220,255,0.9)", cmd: "#ffe066" },
+  1: { bats: ["#e0503c", "#ff9b3d", "#ff5fa8"], proj: "rgba(255,215,190,0.9)", cmd: "#ffe066" },
+};
+
+const canvas = document.getElementById("field");
+const ctx    = canvas.getContext("2d", { alpha: false });
+const W = canvas.width, H = canvas.height;
+const GW = ((W / CELL) | 0) + 1;
+const GH = ((H / CELL) | 0) + 1;
+
+const grid = new Array(GW * GH);
+for (let i = 0; i < grid.length; i++) grid[i] = [];
+
+const elBlue   = document.getElementById("count-blue");
+const elRed    = document.getElementById("count-red");
+const elWinner = document.getElementById("winner");
+const elFps    = document.getElementById("fps");
+const elTrails = document.getElementById("trails");
+const elBats = [
+  document.getElementById("b0"), document.getElementById("b1"), document.getElementById("b2"),
+  document.getElementById("r0"), document.getElementById("r1"), document.getElementById("r2"),
+];
+
+let soldiers = [];
+let projectiles = [];
+let commanders = [];
+let batLists = [];
+let paused = false;
+let lastTime = 0;
+let fpsAccum = 0, fpsFrames = 0;
+let simSpeed = 2;
+let AX = new Float64Array(0), AY = new Float64Array(0);
+let SEPX = new Float64Array(0), SEPY = new Float64Array(0), NCLOSE = new Int32Array(0);
+let SLX = new Float64Array(0), SLY = new Float64Array(0), COMBAT = new Uint8Array(0);
+let PDX = new Float64Array(0), PDY = new Float64Array(0);
+let PVX = new Float64Array(0), PVY = new Float64Array(0);
+let EC = [null, null];
+const OFFX = [1, 0, 1, -1], OFFY = [0, 1, 1, 1];
+
+function makeSoldier(team, bat, x, y, stats, isCmd, idx) {
+  const r1 = Math.random();
+  const spdMod = isCmd ? 1 : (r1 < 0.2 ? 2 : r1 < 0.4 ? 0.5 : 1);
+  const r2 = Math.random();
+  const hpMod = isCmd ? 1 : (r2 < 0.1 ? 2 : r2 < 0.2 ? 0.5 : 1);
+  const r3 = Math.random();
+  const dmgMod = isCmd ? 1 : (r3 < 0.1 ? 2 : r3 < 0.2 ? 0.5 : 1);
+  return {
+    team, bat, isCmd: !!isCmd,
+    x, y,
+    hp: stats.hp * hpMod, hpMax: stats.hp * hpMod, baseHp: stats.hp,
+    hpMod, spdMod, dmgMod,
+    halt: !isCmd && bat % 3 === 0 && (idx % 2 === 0),
+    holdT: 0, inAura: false,
+    def: stats.def, dmg: stats.dmg,
+    laneY: y,
+    range: stats.range, cdBase: stats.cd, speed: stats.speed,
+    scanR: stats.scanR, ranged: stats.ranged,
+    alive: true,
+    vx: 0, vy: 0,
+    target: -1,
+    scanCd: Math.random() * SCAN_COOLDOWN,
+    scanWait: SCAN_COOLDOWN,
+    sweep: 1,
+    sweepCd: 0,
+    cooldown: Math.random() * stats.cd,
+    wanderPhase: Math.random() * Math.PI * 2,
+  };
+}
+
+function squareFormation(n, cx, cy, sp) {
+  const side = Math.ceil(Math.sqrt(n));
+  const pts = [];
+  const x0 = cx - (side - 1) * sp / 2, y0 = cy - (side - 1) * sp / 2;
+  for (let i = 0; i < n; i++) {
+    pts.push([x0 + (i % side) * sp, y0 + ((i / side) | 0) * sp]);
+  }
+  return { pts, halfW: side * sp / 2, halfH: side * sp / 2 };
+}
+
+function lineFormation(n, xFront, sp, depth) {
+  const rows = Math.ceil(n / depth);
+  const pts = [];
+  const y0 = 0.5 * H - (rows - 1) * sp / 2;
+  for (let i = 0; i < n; i++) {
+    const col = i % depth, row = (i / depth) | 0;
+    pts.push([xFront - col * sp, y0 + row * sp]);
+  }
+  return { pts, halfW: depth * sp / 2, halfH: rows * sp / 2 };
+}
+
+function arcFormation(n, acx, acy, R, thHalf, sp) {
+  const slots = Math.max(1, Math.floor(R * 2 * thHalf / sp));
+  const rows = Math.ceil(n / slots);
+  const pts = [];
+  for (let i = 0; i < n; i++) {
+    const slot = i % slots, row = (i / slots) | 0;
+    const th = -thHalf + (slot + 0.5) / slots * 2 * thHalf;
+    const r = R - row * sp;
+    pts.push([acx - r * Math.cos(th), acy + r * Math.sin(th)]);
+  }
+  return { pts, halfW: R * (1 - Math.cos(thHalf)), halfH: R * Math.sin(thHalf) };
+}
+
+function spawnArmy(team) {
+  const mir = team === 0 ? (x => x) : (x => W - x);
+  const LINE_DEPTH = 25;
+  const blockCy = team === 0 ? 0.13 * H : 0.87 * H;
+  const line = lineFormation(BAT_SIZES[0], 0.36 * W, 2.75, LINE_DEPTH);
+  const block = squareFormation(BAT_SIZES[1], 0.24 * W, blockCy, FORM_SP);
+  const arc = arcFormation(BAT_SIZES[2], 0.30 * W, 0.5 * H, 250, 50 * Math.PI / 180, FORM_SP);
+  const shapes = [line, block, arc];
+  const heads = [
+    [0.36 * W - LINE_DEPTH * 2.75 - 14, 0.5 * H],
+    [0.24 * W + block.halfW + 14, blockCy],
+    [0.30 * W - 250 + 14, 0.5 * H],
+  ];
+  for (let bat = 0; bat < 3; bat++) {
+    const sh = shapes[bat];
+    for (let i = 0; i < sh.pts.length; i++) {
+      const p = sh.pts[i];
+      soldiers.push(makeSoldier(team, bat,
+        Math.max(SOLDIER_R, Math.min(W - SOLDIER_R, mir(p[0]))),
+        Math.max(SOLDIER_R, Math.min(H - SOLDIER_R, p[1])),
+        BAT_STATS[bat], false, i));
+    }
+    const cmd = makeSoldier(team, bat,
+      Math.max(SOLDIER_R, Math.min(W - SOLDIER_R, mir(heads[bat][0]))),
+      Math.max(SOLDIER_R, Math.min(H - SOLDIER_R, heads[bat][1])),
+      CMD_STATS, true, 0);
+    soldiers.push(cmd);
+    commanders.push(cmd);
+  }
+}
+
+function reset() {
+  soldiers = [];
+  projectiles = [];
+  commanders = [];
+  batLists = [[], [], [], [], [], []];
+  spawnArmy(0);
+  spawnArmy(1);
+  for (let i = 0; i < soldiers.length; i++) {
+    const s = soldiers[i];
+    batLists[s.team * 3 + s.bat].push(i);
+  }
+  AX = new Float64Array(soldiers.length); AY = new Float64Array(soldiers.length);
+  SEPX = new Float64Array(soldiers.length); SEPY = new Float64Array(soldiers.length);
+  NCLOSE = new Int32Array(soldiers.length);
+  SLX = new Float64Array(soldiers.length); SLY = new Float64Array(soldiers.length);
+  COMBAT = new Uint8Array(soldiers.length);
+  PDX = new Float64Array(soldiers.length); PDY = new Float64Array(soldiers.length);
+  PVX = new Float64Array(soldiers.length); PVY = new Float64Array(soldiers.length);
+  elBlue.textContent = TEAM_SIZE;
+  elRed.textContent = TEAM_SIZE;
+  for (let i = 0; i < 6; i++) elBats[i].textContent = BAT_SIZES[i];
+  elWinner.textContent = "";
+  ctx.fillStyle = "#0b0e14";
+  ctx.fillRect(0, 0, W, H);
+}
+
+function buildGrid() {
+  for (let i = 0; i < grid.length; i++) {
+    if (grid[i].length) grid[i].length = 0;
+  }
+  for (let i = 0; i < soldiers.length; i++) {
+    const s = soldiers[i];
+    if (!s.alive) continue;
+    const gx = Math.min(GW - 1, Math.max(0, (s.x / CELL) | 0));
+    const gy = Math.min(GH - 1, Math.max(0, (s.y / CELL) | 0));
+    grid[gy * GW + gx].push(i);
+  }
+}
+
+function nearestEnemy(s, R, laneBias) {
+  const cx = (s.x / CELL) | 0, cy = (s.y / CELL) | 0;
+  let best = -1, bestCost = Infinity;
+  for (let gy = cy - R; gy <= cy + R; gy++) {
+    if (gy < 0 || gy >= GH) continue;
+    for (let gx = cx - R; gx <= cx + R; gx++) {
+      if (gx < 0 || gx >= GW) continue;
+      const bucket = grid[gy * GW + gx];
+      for (let k = 0; k < bucket.length; k++) {
+        const o = soldiers[bucket[k]];
+        if (o.team === s.team) continue;
+        const dx = o.x - s.x, dy = o.y - s.y;
+        const cost = dx * dx + dy * dy * (1 + laneBias);
+        if (cost < bestCost) { bestCost = cost; best = bucket[k]; }
+      }
+    }
+  }
+  return best;
+}
+
+function applyDamage(target, dmg) {
+  target.hp -= dmg * target.def;
+  if (target.hp <= 0) target.alive = false;
+}
+
+function auraMult(s) {
+  return s.inAura ? AURA_MULT : 1;
+}
+
+function rollDamage(s) {
+  const mod = (s.dmgMod < 1 && s.inAura) ? 1 : s.dmgMod;
+  return s.dmg * mod * (0.75 + Math.random() * 0.5) * (s.inAura ? AURA_MULT : 1);
+}
+
+function effCd(s) {
+  return s.cdBase / (s.spdMod < 1 && s.inAura ? 1 : s.spdMod);
+}
+
+function addSlide(i, s) {
+  const c = EC[s.team];
+  if (!c) return;
+  const vl = Math.sqrt(AX[i] * AX[i] + AY[i] * AY[i]);
+  let tx, ty;
+  if (vl > 1) {
+    tx = -AY[i] / vl; ty = AX[i] / vl;
+  } else {
+    const dx = c.x - s.x, dy = c.y - s.y;
+    const d = Math.sqrt(dx * dx + dy * dy) || 1;
+    tx = -dy / d; ty = dx / d;
+  }
+  const wx = s.x - c.x, wy = s.y - c.y;
+  if (tx * wx + ty * wy < 0) { tx = -tx; ty = -ty; }
+  const sp = s.speed * 0.15;
+  SLX[i] += tx * sp; SLY[i] += ty * sp;
+}
+
+function resolvePair(u, v, iu, iv) {
+  const dx = u.x - v.x, dy = u.y - v.y;
+  const d2 = dx * dx + dy * dy;
+  if (d2 < 0.0001) {
+    PDX[iu] += Math.random() * 0.8 - 0.4;
+    PDY[iu] += Math.random() * 0.8 - 0.4;
+    PDX[iv] += Math.random() * 0.8 - 0.4;
+    PDY[iv] += Math.random() * 0.8 - 0.4;
+    return;
+  }
+  if (u.team !== v.team) {
+    if (d2 >= HARD_DIST * HARD_DIST) return;
+    const d = Math.sqrt(d2);
+    const ux = dx / d, uy = dy / d, ov = HARD_DIST - d;
+    const apprA = AX[iu] * ux + AY[iu] * uy;
+    if (apprA < 0) { AX[iu] -= ux * apprA; AY[iu] -= uy * apprA; }
+    const apprA2 = AX[iv] * ux + AY[iv] * uy;
+    if (apprA2 > 0) { AX[iv] -= ux * apprA2; AY[iv] -= uy * apprA2; }
+    const appr = u.vx * ux + u.vy * uy;
+    if (appr < 0) { PVX[iu] -= ux * appr; PVY[iu] -= uy * appr; }
+    const appr2 = v.vx * ux + v.vy * uy;
+    if (appr2 > 0) { PVX[iv] -= ux * appr2; PVY[iv] -= uy * appr2; }
+    PDX[iu] += ux * ov * 0.5; PDY[iu] += uy * ov * 0.5;
+    PDX[iv] -= ux * ov * 0.5; PDY[iv] -= uy * ov * 0.5;
+    SEPX[iu] += ux * ov * 2; SEPY[iu] += uy * ov * 2;
+    SEPX[iv] -= ux * ov * 2; SEPY[iv] -= uy * ov * 2;
+    return;
+  }
+  if (d2 >= SEPARATION * SEPARATION) {
+    if (d2 < 12.25) {
+      const d = Math.sqrt(d2);
+      const ux = dx / d, uy = dy / d;
+      const appr = u.vx * ux + u.vy * uy;
+      if (appr < 0) { PVX[iu] -= ux * appr; PVY[iu] -= uy * appr; }
+      const appr2 = v.vx * ux + v.vy * uy;
+      if (appr2 > 0) { PVX[iv] -= ux * appr2; PVY[iv] -= uy * appr2; }
+    }
+    return;
+  }
+  const d = Math.sqrt(d2);
+  const ux = dx / d, uy = dy / d;
+  const push = SEPARATION - d;
+  SEPX[iu] += ux * push; SEPY[iu] += uy * push;
+  SEPX[iv] -= ux * push; SEPY[iv] -= uy * push;
+  if (d < 2.2) {
+    NCLOSE[iu]++; NCLOSE[iv]++;
+    const apprA = AX[iu] * ux + AY[iu] * uy;
+    if (apprA < 0) { AX[iu] -= ux * apprA; AY[iu] -= uy * apprA; }
+    const apprA2 = AX[iv] * ux + AY[iv] * uy;
+    if (apprA2 > 0) { AX[iv] -= ux * apprA2; AY[iv] -= uy * apprA2; }
+    const appr = u.vx * ux + u.vy * uy;
+    if (appr < 0) { PVX[iu] -= ux * appr; PVY[iu] -= uy * appr; }
+    const appr2 = v.vx * ux + v.vy * uy;
+    if (appr2 > 0) { PVX[iv] -= ux * appr2; PVY[iv] -= uy * appr2; }
+    PDX[iu] += ux * (2.2 - d) * 0.5; PDY[iu] += uy * (2.2 - d) * 0.5;
+    PDX[iv] -= ux * (2.2 - d) * 0.5; PDY[iv] -= uy * (2.2 - d) * 0.5;
+    if (COMBAT[iv] && !COMBAT[iu]) addSlide(iu, u);
+    else if (COMBAT[iu] && !COMBAT[iv]) addSlide(iv, v);
+  }
+}
+
+function resolveCollisions() {
+  for (let by = 0; by < GH; by++) {
+    const row = by * GW;
+    for (let bx = 0; bx < GW; bx++) {
+      const A = grid[row + bx];
+      if (!A.length) continue;
+      for (let a = 0; a < A.length; a++) {
+        const si = A[a];
+        const u = soldiers[si];
+        for (let b = a + 1; b < A.length; b++) resolvePair(u, soldiers[A[b]], si, A[b]);
+      }
+      for (let off = 0; off < 4; off++) {
+        const nx = bx + OFFX[off], ny = by + OFFY[off];
+        if (nx < 0 || nx >= GW || ny >= GH) continue;
+        const B = grid[ny * GW + nx];
+        if (!B.length) continue;
+        for (let a = 0; a < A.length; a++) {
+          const si = A[a];
+          const u = soldiers[si];
+          for (let b = 0; b < B.length; b++) resolvePair(u, soldiers[B[b]], si, B[b]);
+        }
+      }
+    }
+  }
+}
+
+function step(dt) {
+  const counts = [0, 0, 0, 0, 0, 0];
+  const alive = [0, 0];
+  let cxBlue = 0, cyBlue = 0, cxRed = 0, cyRed = 0;
+  const batSumX = [0, 0, 0, 0, 0, 0], batSumY = [0, 0, 0, 0, 0, 0];
+  for (let i = 0; i < soldiers.length; i++) {
+    const s = soldiers[i];
+    if (!s.alive) continue;
+    alive[s.team]++;
+    const bi = s.team * 3 + s.bat;
+    counts[bi]++;
+    batSumX[bi] += s.x; batSumY[bi] += s.y;
+    if (s.team === 0) { cxBlue += s.x; cyBlue += s.y; }
+    else { cxRed += s.x; cyRed += s.y; }
+  }
+  const enemyCore = [
+    alive[1] ? { x: cxRed / alive[1], y: cyRed / alive[1] } : null,
+    alive[0] ? { x: cxBlue / alive[0], y: cyBlue / alive[0] } : null,
+  ];
+  EC[0] = enemyCore[0]; EC[1] = enemyCore[1];
+  const batCore = [null, null, null, null, null, null];
+  for (let bi = 0; bi < 6; bi++) {
+    if (counts[bi]) batCore[bi] = { x: batSumX[bi] / counts[bi], y: batSumY[bi] / counts[bi] };
+  }
+
+  const cmdPos = [null, null, null, null, null, null];
+  for (let i = 0; i < commanders.length; i++) {
+    const c = commanders[i];
+    if (c.alive) cmdPos[c.team * 3 + c.bat] = c;
+  }
+
+  for (let i = 0; i < soldiers.length; i++) {
+    const s = soldiers[i];
+    if (!s.alive) continue;
+
+    const c = cmdPos[s.team * 3 + s.bat];
+    let ia = false;
+    if (c) {
+      const dxc = s.x - c.x, dyc = s.y - c.y;
+      ia = dxc * dxc + dyc * dyc < AURA_R * AURA_R;
+    }
+    if (ia !== s.inAura) {
+      if (s.hpMod < 1) {
+        if (ia) {
+          const gain = s.baseHp * (1 - s.hpMod);
+          s.hp += gain; s.hpMax += gain;
+        } else {
+          s.hpMax = s.baseHp * s.hpMod;
+          if (s.hp > s.hpMax) s.hp = s.hpMax;
+        }
+      }
+      s.inAura = ia;
+    }
+
+    if (s.target < 0 || !soldiers[s.target].alive ||
+        Math.abs(soldiers[s.target].x - s.x) > CELL * 5) {
+      if (s.scanCd <= 0) {
+        const sweeping = s.sweep < 0 || s.bat % 3 === 1;
+        s.target = nearestEnemy(s, sweeping ? 8 : s.scanR, sweeping ? 0 : 1.5);
+        if (s.target < 0) {
+          s.scanWait = Math.min(s.bat % 3 === 1 ? 1 : 2, s.scanWait * 2);
+        } else {
+          s.scanWait = SCAN_COOLDOWN;
+        }
+        s.scanCd = s.scanWait;
+      }
+    }
+    s.scanCd -= dt;
+
+    let ax = 0, ay = 0;
+    let cmdOverride = false;
+    if (s.isCmd) {
+      const bc = batCore[s.team * 3 + s.bat];
+      if (bc) {
+        const dx = bc.x - s.x, dy = bc.y - s.y;
+        const d = Math.sqrt(dx * dx + dy * dy) || 1;
+        if (d > 40) {
+          const sp = Math.min(320, s.speed * (d > 80 ? 6 : 2));
+          ax = (dx / d) * sp; ay = (dy / d) * sp;
+          s.target = -1;
+          cmdOverride = true;
+        }
+      }
+    }
+    const t = (s.target >= 0 && !cmdOverride) ? soldiers[s.target] : null;
+    if (cmdOverride) {
+    } else if (t) {
+      const dx = t.x - s.x, dy = t.y - s.y;
+      const d = Math.sqrt(dx * dx + dy * dy) || 1;
+      const ux = dx / d, uy = dy / d;
+      if (s.ranged) {
+        if (d > s.range) {
+          ax = ux * s.speed; ay = uy * s.speed;
+        } else {
+          ax = 0; ay = 0;
+          const moving = s.vx * s.vx + s.vy * s.vy > 36;
+          if (!moving && s.cooldown <= 0 && projectiles.length < MAX_PROJ) {
+            projectiles.push({
+              x: s.x, y: s.y, ux, uy, team: s.team,
+              dmg: rollDamage(s),
+              life: 1.2,
+            });
+            s.cooldown = effCd(s);
+          }
+        }
+      } else {
+        ax = ux * s.speed; ay = uy * s.speed;
+        if (d < s.range) {
+          if (s.cooldown <= 0) {
+            applyDamage(t, rollDamage(s));
+            s.cooldown = effCd(s);
+            if (s.halt) { ax = 0; ay = 0; s.holdT = 0.35; }
+            else { ax *= -0.3; ay *= -0.3; }
+          }
+        }
+      }
+    } else if (s.bat % 3 === 1) {
+      const goal = enemyCore[s.team];
+      if (goal) {
+        const gy = s.laneY < 0.5 * H ? 0.24 * H : 0.76 * H;
+        const gx = goal.x + (s.team === 0 ? 120 : -120);
+        const dx = gx - s.x, dy = gy - s.y;
+        const d = Math.sqrt(dx * dx + dy * dy) || 1;
+        if (d > 140) {
+          ax = (dx / d) * s.speed;
+          ay = (dy / d) * s.speed;
+        } else { ax = 0; ay = 0; }
+      }
+    } else {
+      s.sweepCd -= dt;
+      if (s.sweep > 0) {
+        const dir = s.team === 0 ? 1 : -1;
+        ax = dir * s.sweep * s.speed * 0.85;
+        const laneErr = s.laneY - s.y;
+        ay = Math.max(-s.speed * 0.6, Math.min(s.speed * 0.6, laneErr * 2));
+      } else {
+        const goal = enemyCore[s.team];
+        if (goal) {
+          const dx = goal.x - s.x, dy = goal.y - s.y;
+          const d = Math.sqrt(dx * dx + dy * dy) || 1;
+          ax = (dx / d) * s.speed * 0.85;
+          ay = (dy / d) * s.speed * 0.85;
+        } else {
+          ax = 0; ay = 0;
+        }
+      }
+    }
+
+    const tgt = s.target >= 0 ? soldiers[s.target] : null;
+    if (tgt && tgt.alive) {
+      const ddx = tgt.x - s.x, ddy = tgt.y - s.y;
+      const rr = s.range * 1.3;
+      COMBAT[i] = ddx * ddx + ddy * ddy <= rr * rr ? 1 : 0;
+    } else COMBAT[i] = 0;
+    AX[i] = ax; AY[i] = ay;
+  }
+
+  SEPX.fill(0); SEPY.fill(0); NCLOSE.fill(0); SLX.fill(0); SLY.fill(0);
+  PDX.fill(0); PDY.fill(0); PVX.fill(0); PVY.fill(0);
+  resolveCollisions();
+
+  for (let i = 0; i < soldiers.length; i++) {
+    const s = soldiers[i];
+    if (!s.alive) continue;
+    let ax = AX[i], ay = AY[i];
+    let pf = 1;
+    const nc = NCLOSE[i];
+    if (nc > 3) pf = Math.max(0.12, 1 - (nc - 3) * 0.15);
+    const sx = SEPX[i] * SEP_FORCE, sy = SEPY[i] * SEP_FORCE;
+    const sm = Math.sqrt(sx * sx + sy * sy);
+    const scap = s.speed * 1.5;
+    const sk = sm > scap ? scap / sm : 1;
+    ax = (ax + sx * sk) * pf;
+    ay = (ay + sy * sk) * pf;
+    const slx = SLX[i], sly = SLY[i];
+    const slm = Math.sqrt(slx * slx + sly * sly);
+    if (slm > 0) {
+      const slcap = s.speed * 1.1;
+      const k = slm > slcap ? slcap / slm : 1;
+      ax += slx * k; ay += sly * k;
+    }
+    if (s.holdT > 0) { s.holdT -= dt; ax = 0; ay = 0; }
+
+    s.vx += (ax - s.vx) * Math.min(1, dt * 5) + PVX[i];
+    s.vy += (ay - s.vy) * Math.min(1, dt * 5) + PVY[i];
+    const vmax = s.speed * 1.6;
+    const v2 = s.vx * s.vx + s.vy * s.vy;
+    if (v2 > vmax * vmax) { const k = vmax / Math.sqrt(v2); s.vx *= k; s.vy *= k; }
+    s.x += s.vx * dt + PDX[i];
+    s.y += s.vy * dt + PDY[i];
+    let bounced = false;
+    if (s.x < SOLDIER_R) { s.x = SOLDIER_R; s.vx = Math.abs(s.vx); bounced = true; }
+    if (s.x > W - SOLDIER_R) { s.x = W - SOLDIER_R; s.vx = -Math.abs(s.vx); bounced = true; }
+    if (s.y < SOLDIER_R) { s.y = SOLDIER_R; s.vy = Math.abs(s.vy); }
+    if (s.y > H - SOLDIER_R) { s.y = H - SOLDIER_R; s.vy = -Math.abs(s.vy); }
+    if (bounced && s.sweepCd <= 0) { s.sweep *= -1; s.sweepCd = 2; }
+    s.cooldown -= dt;
+  }
+
+  for (let i = projectiles.length - 1; i >= 0; i--) {
+    const p = projectiles[i];
+    let dist = PROJ_SPEED * dt;
+    let hit = false;
+    while (dist > 0 && !hit) {
+      const sub = Math.min(4, dist);
+      p.x += p.ux * sub; p.y += p.uy * sub;
+      dist -= sub;
+      if (p.x < 0 || p.x > W || p.y < 0 || p.y > H) break;
+      const gx = Math.min(GW - 1, Math.max(0, (p.x / CELL) | 0));
+      const gy = Math.min(GH - 1, Math.max(0, (p.y / CELL) | 0));
+      const bucket = grid[gy * GW + gx];
+      if (bucket) {
+        for (let k = 0; k < bucket.length; k++) {
+          const o = soldiers[bucket[k]];
+          if (o.alive && o.team !== p.team) {
+            applyDamage(o, p.dmg);
+            hit = true;
+            break;
+          }
+        }
+      }
+    }
+    p.life -= dt;
+    if (hit || p.life <= 0 || p.x < 0 || p.x > W || p.y < 0 || p.y > H) {
+      projectiles[i] = projectiles[projectiles.length - 1];
+      projectiles.pop();
+    }
+  }
+
+  elBlue.textContent = alive[0];
+  elRed.textContent = alive[1];
+  for (let i = 0; i < 6; i++) elBats[i].textContent = counts[i];
+  if (alive[0] === 0 && alive[1] === 0) elWinner.textContent = "Égalité !";
+  else if (alive[0] === 0) elWinner.textContent = "🏆 Armée rouge";
+  else if (alive[1] === 0) elWinner.textContent = "🏆 Armée bleue";
+}
+
+function render() {
+  if (!elTrails.checked) {
+    ctx.fillStyle = "#0b0e14";
+    ctx.fillRect(0, 0, W, H);
+  }
+  const r = UNIT_R;
+  for (let b = 0; b < 6; b++) {
+    const list = batLists[b];
+    ctx.fillStyle = COLORS[b >= 3 ? 1 : 0].bats[b % 3];
+    ctx.beginPath();
+    for (let i = 0; i < list.length; i++) {
+      const s = soldiers[list[i]];
+      if (!s.alive || s.isCmd) continue;
+      if (b % 3 === 0) {
+        ctx.rect(s.x - r, s.y - r, r * 2, r * 2);
+      } else if (b % 3 === 1) {
+        ctx.moveTo(s.x + r, s.y);
+        ctx.arc(s.x, s.y, r, 0, TAU);
+      } else {
+        ctx.moveTo(s.x, s.y - r * 1.15);
+        ctx.lineTo(s.x + r, s.y + r * 0.9);
+        ctx.lineTo(s.x - r, s.y + r * 0.9);
+        ctx.closePath();
+      }
+    }
+    ctx.fill();
+  }
+  for (let i = 0; i < commanders.length; i++) {
+    const c = commanders[i];
+    if (!c.alive) continue;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(c.x - 3.5, c.y - 3.5, 7, 7);
+    ctx.fillStyle = COLORS[c.team].cmd;
+    ctx.fillRect(c.x - 2.5, c.y - 2.5, 5, 5);
+  }
+  const pw = Math.max(2, PROJ_SPEED * 0.02);
+  for (let team = 0; team < 2; team++) {
+    ctx.fillStyle = COLORS[team].proj;
+    for (let i = 0; i < projectiles.length; i++) {
+      const p = projectiles[i];
+      if (p.team !== team) continue;
+      ctx.fillRect(p.x - pw / 2, p.y - pw / 2, pw, pw);
+    }
+  }
+}
+
+function frame(now) {
+  const dt = Math.min(0.05, (now - lastTime) / 1000 || 0.016);
+  lastTime = now;
+  fpsAccum += dt; fpsFrames++;
+  if (fpsAccum > 0.5) {
+    const fps = Math.round(fpsFrames / fpsAccum);
+    elFps.textContent = fps + " FPS";
+    if (fps < 45 && simSpeed > 1) simSpeed = 1;
+    else if (fps > 55 && simSpeed < 2) simSpeed = 2;
+    fpsAccum = 0; fpsFrames = 0;
+  }
+  if (!paused) {
+    for (let k = 0; k < simSpeed; k++) {
+      buildGrid();
+      step(dt);
+    }
+    render();
+  }
+  requestAnimationFrame(frame);
+}
+
+document.getElementById("restart").addEventListener("click", reset);
+document.getElementById("pause").addEventListener("click", function () {
+  paused = !paused;
+  this.textContent = paused ? "▶ Reprendre" : "⏸ Pause";
+});
+reset();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
