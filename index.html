@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Bataille : 2 armées de 10 000 soldats</title>
+<title>Bataille : 2 armées — 3 bataillons + commandants</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -19,7 +19,7 @@
   h1 { font-size: 1.1rem; font-weight: 600; margin: 14px 0 4px; letter-spacing: .02em; }
   #hud {
     display: flex; gap: 18px; align-items: center;
-    padding: 8px 16px; margin: 6px 0 10px;
+    padding: 8px 16px; margin: 6px 0 4px;
     background: #121826; border: 1px solid #232c3f; border-radius: 10px;
     font-size: .95rem;
   }
@@ -27,7 +27,13 @@
   .blue  { color: #5aa2ff; }
   .red   { color: #ff6b5e; }
   #vs { color: #7c8698; font-weight: 600; }
-  #winner { min-width: 220px; text-align: center; font-weight: 700; }
+  #winner { min-width: 200px; text-align: center; font-weight: 700; }
+  #legend {
+    display: flex; gap: 18px; flex-wrap: wrap; justify-content: center;
+    margin: 4px 0 8px; font-size: .82rem; color: #9aa4b5;
+  }
+  #legend b { font-variant-numeric: tabular-nums; color: #d7dde6; }
+  .dot { display: inline-block; width: 9px; height: 9px; margin-right: 5px; vertical-align: baseline; }
   canvas {
     background: radial-gradient(circle at 50% 40%, #16202f 0%, #0b0e14 80%);
     border: 1px solid #232c3f; border-radius: 10px;
@@ -46,12 +52,21 @@
 </style>
 </head>
 <body>
-  <h1>Bataille autonome — 2 × 10 000 soldats indépendants</h1>
+  <h1>Bataille autonome — 2 armées, 3 bataillons + commandants</h1>
   <div id="hud">
-    <span class="army blue">Armée bleue : <span id="count-blue">10000</span></span>
+    <span class="army blue">Bleus : <span id="count-blue">10000</span></span>
     <span id="vs">VS</span>
-    <span class="army red">Armée rouge : <span id="count-red">10000</span></span>
+    <span class="army red">Rouges : <span id="count-red">10000</span></span>
     <span id="winner"></span>
+  </div>
+  <div id="legend">
+    <span style="color:#4f86ff"><span class="dot" style="background:#4f86ff"></span>■ Carré <b id="b0">3334</b> (défense)</span>
+    <span style="color:#39c7ff"><span class="dot" style="background:#39c7ff"></span>● Rond <b id="b1">3333</b> (assaut)</span>
+    <span style="color:#a45cff"><span class="dot" style="background:#a45cff"></span>▲ Triangle <b id="b2">3333</b> (distance)</span>
+    <span style="color:#e0503c"><span class="dot" style="background:#e0503c"></span>■ <b id="r0">3334</b></span>
+    <span style="color:#ff9b3d"><span class="dot" style="background:#ff9b3d"></span>● <b id="r1">3333</b></span>
+    <span style="color:#ff5fa8"><span class="dot" style="background:#ff5fa8"></span>▲ <b id="r2">3333</b></span>
+    <span style="color:#ffe066">★ Commandant : +30% dégâts aux proches (90 px)</span>
   </div>
   <canvas id="field" width="1200" height="700"></canvas>
   <div id="controls">
@@ -64,19 +79,31 @@
 <script>
 "use strict";
 
-const TEAM_SIZE   = 10000;
-const SOLDIER_R   = 1.6;
-const MAX_SPEED   = 46;
-const FIGHT_RANGE = 3.2;
-const ATTACK_CD   = 0.3;
-const SIM_SPEED_MAX = 2;
-const SCAN_RADIUS = 4;
+const TEAM_SIZE     = 10000;
+const BAT_SIZES     = [3334, 3333, 3333];
+const SOLDIER_R     = 1.6;
+const FIGHT_RANGE   = 3.2;
+const SEPARATION    = 2.6;
+const SEP_FORCE     = 60;
+const CELL          = 8;
 const SCAN_COOLDOWN = 0.5;
-const DAMAGE_MIN  = 6, DAMAGE_MAX = 18;
-const HP_MAX      = 100;
-const SEPARATION  = 2.6;
-const SEP_FORCE   = 60;
-const CELL        = 8;
+const AURA_R        = 90;
+const AURA_MULT     = 1.3;
+const MAX_PROJ      = 3000;
+const PROJ_SPEED    = 150;
+const FORM_SP       = 3.6;
+
+const BAT_STATS = [
+  { hp: 160, def: 0.45, dmg: 11, range: FIGHT_RANGE, cd: 0.55, speed: 34, scanR: 4, ranged: false },
+  { hp: 115, def: 0.90, dmg: 21, range: FIGHT_RANGE, cd: 0.35, speed: 42, scanR: 4, ranged: false },
+  { hp:  55, def: 1.15, dmg: 10, range: 48,          cd: 0.50, speed: 40, scanR: 7, ranged: true  },
+];
+const CMD_STATS = { hp: 1000, def: 0.4, dmg: 30, range: 4, cd: 0.5, speed: 40, scanR: 4, ranged: false };
+
+const COLORS = {
+  0: { bats: ["#4f86ff", "#39c7ff", "#a45cff"], proj: "rgba(190,220,255,0.9)", cmd: "#ffe066" },
+  1: { bats: ["#e0503c", "#ff9b3d", "#ff5fa8"], proj: "rgba(255,215,190,0.9)", cmd: "#ffe066" },
+};
 
 const canvas = document.getElementById("field");
 const ctx    = canvas.getContext("2d", { alpha: false });
@@ -92,55 +119,143 @@ const elRed    = document.getElementById("count-red");
 const elWinner = document.getElementById("winner");
 const elFps    = document.getElementById("fps");
 const elTrails = document.getElementById("trails");
-
-const COLORS = {
-  0: { body: "#5aa2ff", hp: "rgba(90,162,255,0.35)" },
-  1: { body: "#ff6b5e", hp: "rgba(255,107,94,0.35)" },
-};
+const elBats = [
+  document.getElementById("b0"), document.getElementById("b1"), document.getElementById("b2"),
+  document.getElementById("r0"), document.getElementById("r1"), document.getElementById("r2"),
+];
 
 let soldiers = [];
+let projectiles = [];
+let commanders = [];
+let batLists = [];
 let paused = false;
 let lastTime = 0;
 let fpsAccum = 0, fpsFrames = 0;
 let simSpeed = 2;
 
-function spawn(team, idx) {
-  const side = team === 0 ? 0.18 : 0.82;
-  const cols = 100;
-  const col  = idx % cols;
-  const row  = (idx / cols) | 0;
-  const rows = Math.ceil(TEAM_SIZE / cols);
+function makeSoldier(team, bat, x, y, stats, isCmd) {
   return {
-    team,
-    x: W * side + (col - cols / 2) * CELL * 0.9,
-    y: H * 0.5 + (row - rows / 2) * CELL * 0.9,
-    hp: HP_MAX,
+    team, bat, isCmd: !!isCmd,
+    x, y,
+    hp: stats.hp, hpMax: stats.hp, def: stats.def, dmg: stats.dmg,
+    range: stats.range, cdBase: stats.cd, speed: stats.speed,
+    scanR: stats.scanR, ranged: stats.ranged,
     alive: true,
     vx: 0, vy: 0,
     target: -1,
     scanCd: Math.random() * SCAN_COOLDOWN,
-    cooldown: 0,
+    cooldown: Math.random() * stats.cd,
     wanderPhase: Math.random() * Math.PI * 2,
   };
 }
 
+function squareFormation(n, cx, cy, sp) {
+  const side = Math.ceil(Math.sqrt(n));
+  const pts = [];
+  const x0 = cx - (side - 1) * sp / 2, y0 = cy - (side - 1) * sp / 2;
+  for (let i = 0; i < n; i++) {
+    pts.push([x0 + (i % side) * sp, y0 + ((i / side) | 0) * sp]);
+  }
+  return { pts, halfW: side * sp / 2, halfH: side * sp / 2 };
+}
+
+function discFormation(n, cx, cy, sp) {
+  const R = Math.sqrt(n * sp * sp / Math.PI);
+  const pts = [];
+  for (let i = 0; i < n; i++) {
+    const r = R * Math.sqrt((i + 0.5) / n), th = i * 2.39996;
+    pts.push([cx + r * Math.cos(th), cy + r * Math.sin(th)]);
+  }
+  return { pts, halfW: R, halfH: R };
+}
+
+function triangleFormation(n, cx, cy, sp, dir) {
+  const rows = Math.ceil((-1 + Math.sqrt(1 + 8 * n)) / 2);
+  const pts = [];
+  const y0 = cy - rows * sp / 2;
+  let placed = 0;
+  for (let r = 0; r < rows && placed < n; r++) {
+    const count = Math.min(r + 1, n - placed);
+    const x = cx + dir * (rows * sp / 2 - r * sp);
+    const yc = y0 + r * sp;
+    for (let k = 0; k < count; k++) {
+      pts.push([x, yc + (k - (count - 1) / 2) * sp]);
+    }
+    placed += count;
+  }
+  return { pts, halfW: rows * sp / 2, halfH: rows * sp / 2 };
+}
+
+function spawnArmy(team) {
+  const dir = team === 0 ? 1 : -1;
+  const headX = f => team === 0 ? f : W - f;
+  const L = {
+    0: { cx: headX(0.20 * W), cy: 0.46 * H },
+    1: { cx: headX(0.31 * W), cy: 0.21 * H },
+    2: { cx: headX(0.13 * W), cy: 0.78 * H },
+  };
+  const shapes = [
+    squareFormation(BAT_SIZES[0], L[0].cx, L[0].cy, FORM_SP),
+    discFormation(BAT_SIZES[1], L[1].cx, L[1].cy, FORM_SP),
+    triangleFormation(BAT_SIZES[2], L[2].cx, L[2].cy, FORM_SP, dir),
+  ];
+  for (let bat = 0; bat < 3; bat++) {
+    const sh = shapes[bat];
+    for (let i = 0; i < sh.pts.length; i++) {
+      const p = sh.pts[i];
+      soldiers.push(makeSoldier(team, bat,
+        Math.max(SOLDIER_R, Math.min(W - SOLDIER_R, p[0])),
+        Math.max(SOLDIER_R, Math.min(H - SOLDIER_R, p[1])),
+        BAT_STATS[bat], false));
+    }
+    const cmd = makeSoldier(team, bat,
+      Math.max(SOLDIER_R, Math.min(W - SOLDIER_R, L[bat].cx + dir * (sh.halfW + 14))),
+      Math.max(SOLDIER_R, Math.min(H - SOLDIER_R, L[bat].cy)),
+      CMD_STATS, true);
+    soldiers.push(cmd);
+    commanders.push(cmd);
+  }
+}
+
 function reset() {
   soldiers = [];
-  for (let i = 0; i < TEAM_SIZE; i++) soldiers.push(spawn(0, i));
-  for (let i = 0; i < TEAM_SIZE; i++) soldiers.push(spawn(1, i));
+  projectiles = [];
+  commanders = [];
+  batLists = [[], [], [], [], [], []];
+  spawnArmy(0);
+  spawnArmy(1);
+  for (let i = 0; i < soldiers.length; i++) {
+    const s = soldiers[i];
+    batLists[s.team * 3 + s.bat].push(i);
+  }
   elBlue.textContent = TEAM_SIZE;
   elRed.textContent = TEAM_SIZE;
+  for (let i = 0; i < 6; i++) elBats[i].textContent = BAT_SIZES[i];
   elWinner.textContent = "";
   ctx.fillStyle = "#0b0e14";
   ctx.fillRect(0, 0, W, H);
 }
 
+function buildGrid() {
+  for (let i = 0; i < grid.length; i++) {
+    if (grid[i].length) grid[i].length = 0;
+  }
+  for (let i = 0; i < soldiers.length; i++) {
+    const s = soldiers[i];
+    if (!s.alive) continue;
+    const gx = Math.min(GW - 1, Math.max(0, (s.x / CELL) | 0));
+    const gy = Math.min(GH - 1, Math.max(0, (s.y / CELL) | 0));
+    grid[gy * GW + gx].push(i);
+  }
+}
+
 function nearestEnemy(s) {
   const cx = (s.x / CELL) | 0, cy = (s.y / CELL) | 0;
+  const R = s.scanR;
   let best = -1, bestD2 = Infinity;
-  for (let gy = cy - SCAN_RADIUS; gy <= cy + SCAN_RADIUS; gy++) {
+  for (let gy = cy - R; gy <= cy + R; gy++) {
     if (gy < 0 || gy >= GH) continue;
-    for (let gx = cx - SCAN_RADIUS; gx <= cx + SCAN_RADIUS; gx++) {
+    for (let gx = cx - R; gx <= cx + R; gx++) {
       if (gx < 0 || gx >= GW) continue;
       const bucket = grid[gy * GW + gx];
       for (let k = 0; k < bucket.length; k++) {
@@ -155,36 +270,42 @@ function nearestEnemy(s) {
   return best;
 }
 
-function buildGrid() {
-  for (let i = 0; i < grid.length; i++) {
-    if (grid[i].length) grid[i].length = 0;
-  }
-  for (let i = 0; i < soldiers.length; i++) {
-    const s = soldiers[i];
-    if (!s.alive) continue;
-    const gx = Math.min(GW - 1, Math.max(0, (s.x / CELL) | 0));
-    const gy = Math.min(GH - 1, Math.max(0, (s.y / CELL) | 0));
-    grid[gy * GW + gx].push(i);
-  }
-  return GW;
+function applyDamage(target, dmg) {
+  target.hp -= dmg * target.def;
+  if (target.hp <= 0) target.alive = false;
+}
+
+function auraMult(s, cmdPos) {
+  const c = cmdPos[s.team * 3 + s.bat];
+  if (!c) return 1;
+  const dx = s.x - c.x, dy = s.y - c.y;
+  return (dx * dx + dy * dy < AURA_R * AURA_R) ? AURA_MULT : 1;
 }
 
 function step(dt) {
-  let aliveBlue = 0, aliveRed = 0;
   let cxBlue = 0, cyBlue = 0, cxRed = 0, cyRed = 0;
+  const counts = [0, 0, 0, 0, 0, 0];
+  const alive = [0, 0];
   for (let i = 0; i < soldiers.length; i++) {
     const s = soldiers[i];
     if (!s.alive) continue;
-    if (s.team === 0) { aliveBlue++; cxBlue += s.x; cyBlue += s.y; }
-    else { aliveRed++; cxRed += s.x; cyRed += s.y; }
+    alive[s.team]++;
+    counts[s.team * 3 + s.bat]++;
+    if (s.team === 0) { cxBlue += s.x; cyBlue += s.y; }
+    else { cxRed += s.x; cyRed += s.y; }
   }
-  const tgtBlue = aliveBlue ? { x: cxBlue / aliveBlue, y: cyBlue / aliveBlue } : null;
-  const tgtRed  = aliveRed  ? { x: cxRed / aliveRed,   y: cyRed / aliveRed }   : null;
+  const tgtBlue = alive[0] ? { x: cxBlue / alive[0], y: cyBlue / alive[0] } : null;
+  const tgtRed  = alive[1] ? { x: cxRed / alive[1],   y: cyRed / alive[1] }   : null;
+
+  const cmdPos = [null, null, null, null, null, null];
+  for (let i = 0; i < commanders.length; i++) {
+    const c = commanders[i];
+    if (c.alive) cmdPos[c.team * 3 + c.bat] = c;
+  }
 
   for (let i = 0; i < soldiers.length; i++) {
     const s = soldiers[i];
     if (!s.alive) continue;
-    if (s.team === 0) aliveBlue++; else aliveRed++;
 
     if (s.target < 0 || !soldiers[s.target].alive ||
         Math.abs(soldiers[s.target].x - s.x) > CELL * 5) {
@@ -200,14 +321,29 @@ function step(dt) {
     if (t) {
       const dx = t.x - s.x, dy = t.y - s.y;
       const d = Math.sqrt(dx * dx + dy * dy) || 1;
-      ax = (dx / d) * MAX_SPEED;
-      ay = (dy / d) * MAX_SPEED;
-      if (d < FIGHT_RANGE) {
-        ax *= -0.3; ay *= -0.3;
-        if (s.cooldown <= 0) {
-          t.hp -= DAMAGE_MIN + Math.random() * (DAMAGE_MAX - DAMAGE_MIN);
-          s.cooldown = ATTACK_CD;
-          if (t.hp <= 0) t.alive = false;
+      const ux = dx / d, uy = dy / d;
+      if (s.ranged) {
+        if (d > s.range) {
+          ax = ux * s.speed; ay = uy * s.speed;
+        } else {
+          if (d < s.range * 0.45) { ax = -ux * s.speed * 0.5; ay = -uy * s.speed * 0.5; }
+          if (s.cooldown <= 0 && projectiles.length < MAX_PROJ) {
+            projectiles.push({
+              x: s.x, y: s.y, ux, uy, team: s.team,
+              dmg: s.dmg * (0.75 + Math.random() * 0.5) * auraMult(s, cmdPos),
+              life: 1.2,
+            });
+            s.cooldown = s.cdBase;
+          }
+        }
+      } else {
+        ax = ux * s.speed; ay = uy * s.speed;
+        if (d < s.range) {
+          ax *= -0.3; ay *= -0.3;
+          if (s.cooldown <= 0) {
+            applyDamage(t, s.dmg * (0.75 + Math.random() * 0.5) * auraMult(s, cmdPos));
+            s.cooldown = s.cdBase;
+          }
         }
       }
     } else {
@@ -216,11 +352,11 @@ function step(dt) {
       if (goal) {
         const dx = goal.x - s.x, dy = goal.y - s.y;
         const d = Math.sqrt(dx * dx + dy * dy) || 1;
-        ax = (dx / d) * MAX_SPEED * 0.85;
-        ay = (dy / d) * MAX_SPEED * 0.85;
+        ax = (dx / d) * s.speed * 0.85;
+        ay = (dy / d) * s.speed * 0.85;
       } else {
-        ax = Math.cos(s.wanderPhase) * MAX_SPEED * 0.25;
-        ay = Math.sin(s.wanderPhase) * MAX_SPEED * 0.25;
+        ax = Math.cos(s.wanderPhase) * s.speed * 0.25;
+        ay = Math.sin(s.wanderPhase) * s.speed * 0.25;
       }
     }
 
@@ -257,11 +393,42 @@ function step(dt) {
     s.cooldown -= dt;
   }
 
-  elBlue.textContent = aliveBlue;
-  elRed.textContent = aliveRed;
-  if (aliveBlue === 0 && aliveRed === 0) elWinner.textContent = "Égalité !";
-  else if (aliveBlue === 0) elWinner.textContent = "🏆 Armée rouge";
-  else if (aliveRed === 0) elWinner.textContent = "🏆 Armée bleue";
+  for (let i = projectiles.length - 1; i >= 0; i--) {
+    const p = projectiles[i];
+    let dist = PROJ_SPEED * dt;
+    let hit = false;
+    while (dist > 0 && !hit) {
+      const sub = Math.min(4, dist);
+      p.x += p.ux * sub; p.y += p.uy * sub;
+      dist -= sub;
+      if (p.x < 0 || p.x > W || p.y < 0 || p.y > H) break;
+      const gx = Math.min(GW - 1, Math.max(0, (p.x / CELL) | 0));
+      const gy = Math.min(GH - 1, Math.max(0, (p.y / CELL) | 0));
+      const bucket = grid[gy * GW + gx];
+      if (bucket) {
+        for (let k = 0; k < bucket.length; k++) {
+          const o = soldiers[bucket[k]];
+          if (o.alive && o.team !== p.team) {
+            applyDamage(o, p.dmg);
+            hit = true;
+            break;
+          }
+        }
+      }
+    }
+    p.life -= dt;
+    if (hit || p.life <= 0 || p.x < 0 || p.x > W || p.y < 0 || p.y > H) {
+      projectiles[i] = projectiles[projectiles.length - 1];
+      projectiles.pop();
+    }
+  }
+
+  elBlue.textContent = alive[0];
+  elRed.textContent = alive[1];
+  for (let i = 0; i < 6; i++) elBats[i].textContent = counts[i];
+  if (alive[0] === 0 && alive[1] === 0) elWinner.textContent = "Égalité !";
+  else if (alive[0] === 0) elWinner.textContent = "🏆 Armée rouge";
+  else if (alive[1] === 0) elWinner.textContent = "🏆 Armée bleue";
 }
 
 function render() {
@@ -270,12 +437,30 @@ function render() {
     ctx.fillRect(0, 0, W, H);
   }
   const w = Math.max(2, SOLDIER_R * 2);
-  for (let team = 0; team < 2; team++) {
-    ctx.fillStyle = COLORS[team].body;
-    for (let i = 0; i < soldiers.length; i++) {
-      const s = soldiers[i];
-      if (!s.alive || s.team !== team) continue;
+  for (let b = 0; b < 6; b++) {
+    const list = batLists[b];
+    ctx.fillStyle = COLORS[b >= 3 ? 1 : 0].bats[b % 3];
+    for (let i = 0; i < list.length; i++) {
+      const s = soldiers[list[i]];
+      if (!s.alive || s.isCmd) continue;
       ctx.fillRect(s.x - SOLDIER_R, s.y - SOLDIER_R, w, w);
+    }
+  }
+  for (let i = 0; i < commanders.length; i++) {
+    const c = commanders[i];
+    if (!c.alive) continue;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(c.x - 3.5, c.y - 3.5, 7, 7);
+    ctx.fillStyle = COLORS[c.team].cmd;
+    ctx.fillRect(c.x - 2.5, c.y - 2.5, 5, 5);
+  }
+  const pw = Math.max(2, PROJ_SPEED * 0.02);
+  for (let team = 0; team < 2; team++) {
+    ctx.fillStyle = COLORS[team].proj;
+    for (let i = 0; i < projectiles.length; i++) {
+      const p = projectiles[i];
+      if (p.team !== team) continue;
+      ctx.fillRect(p.x - pw / 2, p.y - pw / 2, pw, pw);
     }
   }
 }
