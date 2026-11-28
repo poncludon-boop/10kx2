@@ -97,8 +97,8 @@ const UNIT_R = 2.2;
 
 const BAT_STATS = [
   { hp: 160, def: 0.45, dmg: 11, range: FIGHT_RANGE, cd: 0.55, speed: 30, scanR: 3, ranged: false },
-  { hp: 115, def: 0.90, dmg: 21, range: FIGHT_RANGE, cd: 0.35, speed: 58, scanR: 3, ranged: false },
-  { hp:  55, def: 1.15, dmg: 10, range: 46,          cd: 0.90, speed: 40, scanR: 6, ranged: true  },
+  { hp: 115, def: 0.90, dmg: 21, range: FIGHT_RANGE, cd: 0.35, speed: 58, scanR: 5, ranged: false },
+  { hp:  55, def: 1.15, dmg: 10, range: 70,          cd: 1.40, speed: 40, scanR: 8, ranged: true  },
 ];
 const CMD_STATS = { hp: 1000, def: 0.4, dmg: 30, range: 4, cd: 0.5, speed: 40, scanR: 3, ranged: false };
 
@@ -306,11 +306,14 @@ function step(dt) {
   const counts = [0, 0, 0, 0, 0, 0];
   const alive = [0, 0];
   let cxBlue = 0, cyBlue = 0, cxRed = 0, cyRed = 0;
+  const batSumX = [0, 0, 0, 0, 0, 0], batSumY = [0, 0, 0, 0, 0, 0];
   for (let i = 0; i < soldiers.length; i++) {
     const s = soldiers[i];
     if (!s.alive) continue;
     alive[s.team]++;
-    counts[s.team * 3 + s.bat]++;
+    const bi = s.team * 3 + s.bat;
+    counts[bi]++;
+    batSumX[bi] += s.x; batSumY[bi] += s.y;
     if (s.team === 0) { cxBlue += s.x; cyBlue += s.y; }
     else { cxRed += s.x; cyRed += s.y; }
   }
@@ -318,6 +321,10 @@ function step(dt) {
     alive[1] ? { x: cxRed / alive[1], y: cyRed / alive[1] } : null,
     alive[0] ? { x: cxBlue / alive[0], y: cyBlue / alive[0] } : null,
   ];
+  const batCore = [null, null, null, null, null, null];
+  for (let bi = 0; bi < 6; bi++) {
+    if (counts[bi]) batCore[bi] = { x: batSumX[bi] / counts[bi], y: batSumY[bi] / counts[bi] };
+  }
 
   const cmdPos = [null, null, null, null, null, null];
   for (let i = 0; i < commanders.length; i++) {
@@ -351,8 +358,8 @@ function step(dt) {
     if (s.target < 0 || !soldiers[s.target].alive ||
         Math.abs(soldiers[s.target].x - s.x) > CELL * 5) {
       if (s.scanCd <= 0) {
-        const sweeping = s.sweep < 0;
-        s.target = nearestEnemy(s, sweeping ? 10 : s.scanR, sweeping ? 0 : 1.5);
+        const sweeping = s.sweep < 0 || s.bat === 1;
+        s.target = nearestEnemy(s, sweeping ? 8 : s.scanR, sweeping ? 0 : 1.5);
         if (s.target < 0) {
           s.scanWait = Math.min(2, s.scanWait * 2);
         } else {
@@ -364,8 +371,23 @@ function step(dt) {
     s.scanCd -= dt;
 
     let ax = 0, ay = 0;
-    const t = s.target >= 0 ? soldiers[s.target] : null;
-    if (t) {
+    let cmdOverride = false;
+    if (s.isCmd) {
+      const bc = batCore[s.team * 3 + s.bat];
+      if (bc) {
+        const dx = bc.x - s.x, dy = bc.y - s.y;
+        const d = Math.sqrt(dx * dx + dy * dy) || 1;
+        if (d > 40) {
+          const sp = Math.min(320, s.speed * (d > 80 ? 6 : 2));
+          ax = (dx / d) * sp; ay = (dy / d) * sp;
+          s.target = -1;
+          cmdOverride = true;
+        }
+      }
+    }
+    const t = (s.target >= 0 && !cmdOverride) ? soldiers[s.target] : null;
+    if (cmdOverride) {
+    } else if (t) {
       const dx = t.x - s.x, dy = t.y - s.y;
       const d = Math.sqrt(dx * dx + dy * dy) || 1;
       const ux = dx / d, uy = dy / d;
@@ -394,6 +416,14 @@ function step(dt) {
             else { ax *= -0.3; ay *= -0.3; }
           }
         }
+      }
+    } else if (s.bat === 1) {
+      const goal = enemyCore[s.team];
+      if (goal) {
+        const dx = goal.x - s.x, dy = goal.y - s.y;
+        const d = Math.sqrt(dx * dx + dy * dy) || 1;
+        ax = (dx / d) * s.speed;
+        ay = (dy / d) * s.speed;
       }
     } else {
       s.sweepCd -= dt;
