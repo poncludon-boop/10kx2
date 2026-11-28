@@ -136,11 +136,21 @@ let fpsAccum = 0, fpsFrames = 0;
 let simSpeed = 2;
 let stepParity = 0;
 
-function makeSoldier(team, bat, x, y, stats, isCmd) {
+function makeSoldier(team, bat, x, y, stats, isCmd, idx) {
+  const r1 = Math.random();
+  const spdMod = isCmd ? 1 : (r1 < 0.2 ? 2 : r1 < 0.4 ? 0.5 : 1);
+  const r2 = Math.random();
+  const hpMod = isCmd ? 1 : (r2 < 0.1 ? 2 : r2 < 0.2 ? 0.5 : 1);
+  const r3 = Math.random();
+  const dmgMod = isCmd ? 1 : (r3 < 0.1 ? 2 : r3 < 0.2 ? 0.5 : 1);
   return {
     team, bat, isCmd: !!isCmd,
     x, y,
-    hp: stats.hp, hpMax: stats.hp, def: stats.def, dmg: stats.dmg,
+    hp: stats.hp * hpMod, hpMax: stats.hp * hpMod, baseHp: stats.hp,
+    hpMod, spdMod, dmgMod,
+    halt: !isCmd && bat === 0 && (idx % 2 === 0),
+    holdT: 0, inAura: false,
+    def: stats.def, dmg: stats.dmg,
     laneY: y,
     range: stats.range, cdBase: stats.cd, speed: stats.speed,
     scanR: stats.scanR, ranged: stats.ranged,
@@ -193,13 +203,14 @@ function arcFormation(n, acx, acy, R, thHalf, sp) {
 function spawnArmy(team) {
   const mir = team === 0 ? (x => x) : (x => W - x);
   const LINE_DEPTH = 25;
+  const blockCy = team === 0 ? 0.13 * H : 0.87 * H;
   const line = lineFormation(BAT_SIZES[0], 0.36 * W, 2.75, LINE_DEPTH);
-  const block = squareFormation(BAT_SIZES[1], 0.24 * W, 0.13 * H, FORM_SP);
+  const block = squareFormation(BAT_SIZES[1], 0.24 * W, blockCy, FORM_SP);
   const arc = arcFormation(BAT_SIZES[2], 0.30 * W, 0.5 * H, 250, 50 * Math.PI / 180, FORM_SP);
   const shapes = [line, block, arc];
   const heads = [
     [0.36 * W - LINE_DEPTH * 2.75 - 14, 0.5 * H],
-    [0.24 * W + block.halfW + 14, 0.13 * H],
+    [0.24 * W + block.halfW + 14, blockCy],
     [0.30 * W - 250 + 14, 0.5 * H],
   ];
   for (let bat = 0; bat < 3; bat++) {
@@ -209,12 +220,12 @@ function spawnArmy(team) {
       soldiers.push(makeSoldier(team, bat,
         Math.max(SOLDIER_R, Math.min(W - SOLDIER_R, mir(p[0]))),
         Math.max(SOLDIER_R, Math.min(H - SOLDIER_R, p[1])),
-        BAT_STATS[bat], false));
+        BAT_STATS[bat], false, i));
     }
     const cmd = makeSoldier(team, bat,
       Math.max(SOLDIER_R, Math.min(W - SOLDIER_R, mir(heads[bat][0]))),
       Math.max(SOLDIER_R, Math.min(H - SOLDIER_R, heads[bat][1])),
-      CMD_STATS, true);
+      CMD_STATS, true, 0);
     soldiers.push(cmd);
     commanders.push(cmd);
   }
@@ -252,9 +263,8 @@ function buildGrid() {
   }
 }
 
-function nearestEnemy(s) {
+function nearestEnemy(s, R, laneBias) {
   const cx = (s.x / CELL) | 0, cy = (s.y / CELL) | 0;
-  const R = s.scanR;
   let best = -1, bestCost = Infinity;
   for (let gy = cy - R; gy <= cy + R; gy++) {
     if (gy < 0 || gy >= GH) continue;
@@ -265,7 +275,7 @@ function nearestEnemy(s) {
         const o = soldiers[bucket[k]];
         if (o.team === s.team) continue;
         const dx = o.x - s.x, dy = o.y - s.y;
-        const cost = dx * dx + dy * dy + dy * dy * 1.5;
+        const cost = dx * dx + dy * dy * (1 + laneBias);
         if (cost < bestCost) { bestCost = cost; best = bucket[k]; }
       }
     }
@@ -278,11 +288,17 @@ function applyDamage(target, dmg) {
   if (target.hp <= 0) target.alive = false;
 }
 
-function auraMult(s, cmdPos) {
-  const c = cmdPos[s.team * 3 + s.bat];
-  if (!c) return 1;
-  const dx = s.x - c.x, dy = s.y - c.y;
-  return (dx * dx + dy * dy < AURA_R * AURA_R) ? AURA_MULT : 1;
+function auraMult(s) {
+  return s.inAura ? AURA_MULT : 1;
+}
+
+function rollDamage(s) {
+  const mod = (s.dmgMod < 1 && s.inAura) ? 1 : s.dmgMod;
+  return s.dmg * mod * (0.75 + Math.random() * 0.5) * (s.inAura ? AURA_MULT : 1);
+}
+
+function effCd(s) {
+  return s.cdBase / (s.spdMod < 1 && s.inAura ? 1 : s.spdMod);
 }
 
 function step(dt) {
@@ -313,10 +329,30 @@ function step(dt) {
     const s = soldiers[i];
     if (!s.alive) continue;
 
+    const c = cmdPos[s.team * 3 + s.bat];
+    let ia = false;
+    if (c) {
+      const dxc = s.x - c.x, dyc = s.y - c.y;
+      ia = dxc * dxc + dyc * dyc < AURA_R * AURA_R;
+    }
+    if (ia !== s.inAura) {
+      if (s.hpMod < 1) {
+        if (ia) {
+          const gain = s.baseHp * (1 - s.hpMod);
+          s.hp += gain; s.hpMax += gain;
+        } else {
+          s.hpMax = s.baseHp * s.hpMod;
+          if (s.hp > s.hpMax) s.hp = s.hpMax;
+        }
+      }
+      s.inAura = ia;
+    }
+
     if (s.target < 0 || !soldiers[s.target].alive ||
         Math.abs(soldiers[s.target].x - s.x) > CELL * 5) {
       if (s.scanCd <= 0) {
-        s.target = nearestEnemy(s);
+        const sweeping = s.sweep < 0;
+        s.target = nearestEnemy(s, sweeping ? 10 : s.scanR, sweeping ? 0 : 1.5);
         if (s.target < 0) {
           s.scanWait = Math.min(2, s.scanWait * 2);
         } else {
@@ -342,19 +378,20 @@ function step(dt) {
           if (!moving && s.cooldown <= 0 && projectiles.length < MAX_PROJ) {
             projectiles.push({
               x: s.x, y: s.y, ux, uy, team: s.team,
-              dmg: s.dmg * (0.75 + Math.random() * 0.5) * auraMult(s, cmdPos),
+              dmg: rollDamage(s),
               life: 1.2,
             });
-            s.cooldown = s.cdBase;
+            s.cooldown = effCd(s);
           }
         }
       } else {
         ax = ux * s.speed; ay = uy * s.speed;
         if (d < s.range) {
-          ax *= -0.3; ay *= -0.3;
           if (s.cooldown <= 0) {
-            applyDamage(t, s.dmg * (0.75 + Math.random() * 0.5) * auraMult(s, cmdPos));
-            s.cooldown = s.cdBase;
+            applyDamage(t, rollDamage(s));
+            s.cooldown = effCd(s);
+            if (s.halt) { ax = 0; ay = 0; s.holdT = 0.35; }
+            else { ax *= -0.3; ay *= -0.3; }
           }
         }
       }
@@ -403,6 +440,7 @@ function step(dt) {
       }
     }
     ax += sepX * SEP_FORCE; ay += sepY * SEP_FORCE;
+    if (s.holdT > 0) { s.holdT -= dt; ax = 0; ay = 0; }
 
     s.vx += (ax - s.vx) * Math.min(1, dt * 5);
     s.vy += (ay - s.vy) * Math.min(1, dt * 5);
