@@ -97,8 +97,8 @@ const UNIT_R = 2.2;
 
 const BAT_STATS = [
   { hp: 160, def: 0.45, dmg: 11, range: FIGHT_RANGE, cd: 0.55, speed: 30, scanR: 3, ranged: false },
-  { hp: 115, def: 0.90, dmg: 21, range: FIGHT_RANGE, cd: 0.35, speed: 48, scanR: 3, ranged: false },
-  { hp:  55, def: 1.15, dmg: 10, range: 46,          cd: 0.50, speed: 40, scanR: 6, ranged: true  },
+  { hp: 115, def: 0.90, dmg: 21, range: FIGHT_RANGE, cd: 0.35, speed: 58, scanR: 3, ranged: false },
+  { hp:  55, def: 1.15, dmg: 10, range: 46,          cd: 0.90, speed: 40, scanR: 6, ranged: true  },
 ];
 const CMD_STATS = { hp: 1000, def: 0.4, dmg: 30, range: 4, cd: 0.5, speed: 40, scanR: 3, ranged: false };
 
@@ -141,6 +141,7 @@ function makeSoldier(team, bat, x, y, stats, isCmd) {
     team, bat, isCmd: !!isCmd,
     x, y,
     hp: stats.hp, hpMax: stats.hp, def: stats.def, dmg: stats.dmg,
+    laneY: y,
     range: stats.range, cdBase: stats.cd, speed: stats.speed,
     scanR: stats.scanR, ranged: stats.ranged,
     alive: true,
@@ -148,6 +149,8 @@ function makeSoldier(team, bat, x, y, stats, isCmd) {
     target: -1,
     scanCd: Math.random() * SCAN_COOLDOWN,
     scanWait: SCAN_COOLDOWN,
+    sweep: 1,
+    sweepCd: 0,
     cooldown: Math.random() * stats.cd,
     wanderPhase: Math.random() * Math.PI * 2,
   };
@@ -252,7 +255,7 @@ function buildGrid() {
 function nearestEnemy(s) {
   const cx = (s.x / CELL) | 0, cy = (s.y / CELL) | 0;
   const R = s.scanR;
-  let best = -1, bestD2 = Infinity;
+  let best = -1, bestCost = Infinity;
   for (let gy = cy - R; gy <= cy + R; gy++) {
     if (gy < 0 || gy >= GH) continue;
     for (let gx = cx - R; gx <= cx + R; gx++) {
@@ -262,8 +265,8 @@ function nearestEnemy(s) {
         const o = soldiers[bucket[k]];
         if (o.team === s.team) continue;
         const dx = o.x - s.x, dy = o.y - s.y;
-        const d2 = dx * dx + dy * dy;
-        if (d2 < bestD2) { bestD2 = d2; best = bucket[k]; }
+        const cost = dx * dx + dy * dy + dy * dy * 1.5;
+        if (cost < bestCost) { bestCost = cost; best = bucket[k]; }
       }
     }
   }
@@ -284,9 +287,9 @@ function auraMult(s, cmdPos) {
 
 function step(dt) {
   stepParity = (stepParity + 1) % 4;
-  let cxBlue = 0, cyBlue = 0, cxRed = 0, cyRed = 0;
   const counts = [0, 0, 0, 0, 0, 0];
   const alive = [0, 0];
+  let cxBlue = 0, cyBlue = 0, cxRed = 0, cyRed = 0;
   for (let i = 0; i < soldiers.length; i++) {
     const s = soldiers[i];
     if (!s.alive) continue;
@@ -295,8 +298,10 @@ function step(dt) {
     if (s.team === 0) { cxBlue += s.x; cyBlue += s.y; }
     else { cxRed += s.x; cyRed += s.y; }
   }
-  const tgtBlue = alive[0] ? { x: cxBlue / alive[0], y: cyBlue / alive[0] } : null;
-  const tgtRed  = alive[1] ? { x: cxRed / alive[1],   y: cyRed / alive[1] }   : null;
+  const enemyCore = [
+    alive[1] ? { x: cxRed / alive[1], y: cyRed / alive[1] } : null,
+    alive[0] ? { x: cxBlue / alive[0], y: cyBlue / alive[0] } : null,
+  ];
 
   const cmdPos = [null, null, null, null, null, null];
   for (let i = 0; i < commanders.length; i++) {
@@ -354,16 +359,22 @@ function step(dt) {
         }
       }
     } else {
-      s.wanderPhase += dt * 2;
-      const goal = s.team === 0 ? tgtRed : tgtBlue;
-      if (goal) {
-        const dx = goal.x - s.x, dy = goal.y - s.y;
-        const d = Math.sqrt(dx * dx + dy * dy) || 1;
-        ax = (dx / d) * s.speed * 0.85;
-        ay = (dy / d) * s.speed * 0.85;
+      s.sweepCd -= dt;
+      if (s.sweep > 0) {
+        const dir = s.team === 0 ? 1 : -1;
+        ax = dir * s.sweep * s.speed * 0.85;
+        const laneErr = s.laneY - s.y;
+        ay = Math.max(-s.speed * 0.6, Math.min(s.speed * 0.6, laneErr * 2));
       } else {
-        ax = Math.cos(s.wanderPhase) * s.speed * 0.25;
-        ay = Math.sin(s.wanderPhase) * s.speed * 0.25;
+        const goal = enemyCore[s.team];
+        if (goal) {
+          const dx = goal.x - s.x, dy = goal.y - s.y;
+          const d = Math.sqrt(dx * dx + dy * dy) || 1;
+          ax = (dx / d) * s.speed * 0.85;
+          ay = (dy / d) * s.speed * 0.85;
+        } else {
+          ax = 0; ay = 0;
+        }
       }
     }
 
@@ -397,10 +408,12 @@ function step(dt) {
     s.vy += (ay - s.vy) * Math.min(1, dt * 5);
     s.x += s.vx * dt;
     s.y += s.vy * dt;
-    if (s.x < SOLDIER_R) { s.x = SOLDIER_R; s.vx = Math.abs(s.vx); }
-    if (s.x > W - SOLDIER_R) { s.x = W - SOLDIER_R; s.vx = -Math.abs(s.vx); }
+    let bounced = false;
+    if (s.x < SOLDIER_R) { s.x = SOLDIER_R; s.vx = Math.abs(s.vx); bounced = true; }
+    if (s.x > W - SOLDIER_R) { s.x = W - SOLDIER_R; s.vx = -Math.abs(s.vx); bounced = true; }
     if (s.y < SOLDIER_R) { s.y = SOLDIER_R; s.vy = Math.abs(s.vy); }
     if (s.y > H - SOLDIER_R) { s.y = H - SOLDIER_R; s.vy = -Math.abs(s.vy); }
+    if (bounced && s.sweepCd <= 0) { s.sweep *= -1; s.sweepCd = 2; }
     s.cooldown -= dt;
   }
 
