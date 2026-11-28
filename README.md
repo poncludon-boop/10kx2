@@ -9,6 +9,6 @@ Chaque armée comprend 3 bataillons :
 
 Chaque bataillon est mené par un **commandant** (★) qui accorde +30 % de dégâts aux soldats proches de lui (90 px).
 
-Physique d'engagement : les unités ne se superposent pas ; deux alliés serrés à moins de 2 px forment un lien infranchissable pour l'ennemi, que les alliés peuvent traverser.
+Physique d'engagement : les unités ne se superposent pas ; deux alliés serrés à moins de 2 px forment un lien infranchissable pour l'ennemi, que les alliés peuvent traverser. Prise à revers : les unités alliées en contact avec un camarade engagé mais n'attaquant pas elles-mêmes glissent le long de la ligne amie pour contourner et attaquer de flanc ou de derrière, ce qui fait s'étaler le front.
 
 Ouvrir `index.html` pour lancer la démo.
