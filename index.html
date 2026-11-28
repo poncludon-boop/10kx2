@@ -96,8 +96,8 @@ const TAU = Math.PI * 2;
 const UNIT_R = 2.2;
 
 const BAT_STATS = [
-  { hp: 160, def: 0.45, dmg: 11, range: FIGHT_RANGE, cd: 0.55, speed: 34, scanR: 3, ranged: false },
-  { hp: 115, def: 0.90, dmg: 21, range: FIGHT_RANGE, cd: 0.35, speed: 42, scanR: 3, ranged: false },
+  { hp: 160, def: 0.45, dmg: 11, range: FIGHT_RANGE, cd: 0.55, speed: 30, scanR: 3, ranged: false },
+  { hp: 115, def: 0.90, dmg: 21, range: FIGHT_RANGE, cd: 0.35, speed: 48, scanR: 3, ranged: false },
   { hp:  55, def: 1.15, dmg: 10, range: 46,          cd: 0.50, speed: 40, scanR: 6, ranged: true  },
 ];
 const CMD_STATS = { hp: 1000, def: 0.4, dmg: 30, range: 4, cd: 0.5, speed: 40, scanR: 3, ranged: false };
@@ -182,21 +182,22 @@ function arcFormation(n, acx, acy, R, thHalf, sp) {
     const slot = i % slots, row = (i / slots) | 0;
     const th = -thHalf + (slot + 0.5) / slots * 2 * thHalf;
     const r = R - row * sp;
-    pts.push([acx + r * Math.cos(th), acy + r * Math.sin(th)]);
+    pts.push([acx - r * Math.cos(th), acy + r * Math.sin(th)]);
   }
   return { pts, halfW: R * (1 - Math.cos(thHalf)), halfH: R * Math.sin(thHalf) };
 }
 
 function spawnArmy(team) {
   const mir = team === 0 ? (x => x) : (x => W - x);
-  const line = lineFormation(BAT_SIZES[0], 0.36 * W, 2.75, 12);
+  const LINE_DEPTH = 25;
+  const line = lineFormation(BAT_SIZES[0], 0.36 * W, 2.75, LINE_DEPTH);
   const block = squareFormation(BAT_SIZES[1], 0.24 * W, 0.13 * H, FORM_SP);
-  const arc = arcFormation(BAT_SIZES[2], 0.05 * W, 0.5 * H, 250, 50 * Math.PI / 180, FORM_SP);
+  const arc = arcFormation(BAT_SIZES[2], 0.30 * W, 0.5 * H, 250, 50 * Math.PI / 180, FORM_SP);
   const shapes = [line, block, arc];
   const heads = [
-    [0.36 * W + 14, 0.5 * H],
+    [0.36 * W - LINE_DEPTH * 2.75 - 14, 0.5 * H],
     [0.24 * W + block.halfW + 14, 0.13 * H],
-    [0.05 * W + 250 + 14, 0.5 * H],
+    [0.30 * W - 250 + 14, 0.5 * H],
   ];
   for (let bat = 0; bat < 3; bat++) {
     const sh = shapes[bat];
@@ -331,8 +332,9 @@ function step(dt) {
         if (d > s.range) {
           ax = ux * s.speed; ay = uy * s.speed;
         } else {
-          if (d < s.range * 0.45) { ax = -ux * s.speed * 0.5; ay = -uy * s.speed * 0.5; }
-          if (s.cooldown <= 0 && projectiles.length < MAX_PROJ) {
+          ax = 0; ay = 0;
+          const moving = s.vx * s.vx + s.vy * s.vy > 36;
+          if (!moving && s.cooldown <= 0 && projectiles.length < MAX_PROJ) {
             projectiles.push({
               x: s.x, y: s.y, ux, uy, team: s.team,
               dmg: s.dmg * (0.75 + Math.random() * 0.5) * auraMult(s, cmdPos),
