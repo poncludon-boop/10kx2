@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Bataille : 2 armées de 10 000 soldats</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #0b0e14;
+    color: #d7dde6;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  h1 { font-size: 1.1rem; font-weight: 600; margin: 14px 0 4px; letter-spacing: .02em; }
+  #hud {
+    display: flex; gap: 18px; align-items: center;
+    padding: 8px 16px; margin: 6px 0 10px;
+    background: #121826; border: 1px solid #232c3f; border-radius: 10px;
+    font-size: .95rem;
+  }
+  .army { font-variant-numeric: tabular-nums; font-weight: 700; }
+  .blue  { color: #5aa2ff; }
+  .red   { color: #ff6b5e; }
+  #vs { color: #7c8698; font-weight: 600; }
+  #winner { min-width: 220px; text-align: center; font-weight: 700; }
+  canvas {
+    background: radial-gradient(circle at 50% 40%, #16202f 0%, #0b0e14 80%);
+    border: 1px solid #232c3f; border-radius: 10px;
+    max-width: 96vw;
+  }
+  #controls {
+    display: flex; gap: 10px; align-items: center;
+    margin: 10px 0 16px; font-size: .9rem;
+  }
+  button {
+    background: #1d2740; color: #d7dde6; border: 1px solid #34415e;
+    padding: 6px 14px; border-radius: 8px; cursor: pointer; font-size: .9rem;
+  }
+  button:hover { background: #263355; }
+  label { display: flex; align-items: center; gap: 6px; color: #9aa4b5; }
+</style>
+</head>
+<body>
+  <h1>Bataille autonome — 2 × 10 000 soldats indépendants</h1>
+  <div id="hud">
+    <span class="army blue">Armée bleue : <span id="count-blue">10000</span></span>
+    <span id="vs">VS</span>
+    <span class="army red">Armée rouge : <span id="count-red">10000</span></span>
+    <span id="winner"></span>
+  </div>
+  <canvas id="field" width="1200" height="700"></canvas>
+  <div id="controls">
+    <button id="restart">↺ Rejouer</button>
+    <button id="pause">⏸ Pause</button>
+    <label><input type="checkbox" id="trails"> Traînées</label>
+    <span id="fps" style="color:#7c8698"></span>
+  </div>
+
+<script>
+"use strict";
+
+const TEAM_SIZE   = 10000;
+const SOLDIER_R   = 1.6;
+const MAX_SPEED   = 46;
+const FIGHT_RANGE = 3.2;
+const ATTACK_CD   = 0.3;
+const SIM_SPEED   = 2;
+const SCAN_RADIUS = 6;
+const SCAN_COOLDOWN = 0.35;
+const DAMAGE_MIN  = 6, DAMAGE_MAX = 18;
+const HP_MAX      = 100;
+const SEPARATION  = 2.6;
+const SEP_FORCE   = 60;
+const CELL        = 8;
+
+const canvas = document.getElementById("field");
+const ctx    = canvas.getContext("2d", { alpha: false });
+const W = canvas.width, H = canvas.height;
+
+const elBlue   = document.getElementById("count-blue");
+const elRed    = document.getElementById("count-red");
+const elWinner = document.getElementById("winner");
+const elFps    = document.getElementById("fps");
+const elTrails = document.getElementById("trails");
+
+const COLORS = {
+  0: { body: "#5aa2ff", hp: "rgba(90,162,255,0.35)" },
+  1: { body: "#ff6b5e", hp: "rgba(255,107,94,0.35)" },
+};
+
+let soldiers = [];
+let paused = false;
+let lastTime = 0;
+let fpsAccum = 0, fpsFrames = 0;
+
+function spawn(team, idx) {
+  const side = team === 0 ? 0.18 : 0.82;
+  const cols = 100;
+  const col  = idx % cols;
+  const row  = (idx / cols) | 0;
+  const rows = Math.ceil(TEAM_SIZE / cols);
+  return {
+    team,
+    x: W * side + (col - cols / 2) * CELL * 0.9,
+    y: H * 0.5 + (row - rows / 2) * CELL * 0.9,
+    hp: HP_MAX,
+    alive: true,
+    vx: 0, vy: 0,
+    target: -1,
+    scanCd: 0,
+    cooldown: 0,
+    wanderPhase: Math.random() * Math.PI * 2,
+  };
+}
+
+function reset() {
+  soldiers = [];
+  for (let i = 0; i < TEAM_SIZE; i++) soldiers.push(spawn(0, i));
+  for (let i = 0; i < TEAM_SIZE; i++) soldiers.push(spawn(1, i));
+  elBlue.textContent = TEAM_SIZE;
+  elRed.textContent = TEAM_SIZE;
+  elWinner.textContent = "";
+  ctx.fillStyle = "#0b0e14";
+  ctx.fillRect(0, 0, W, H);
+}
+
+function nearestEnemy(s, grid) {
+  const cx = (s.x / CELL) | 0, cy = (s.y / CELL) | 0;
+  let best = -1, bestD2 = Infinity;
+  for (let gy = cy - SCAN_RADIUS; gy <= cy + SCAN_RADIUS; gy++) {
+    if (gy < 0 || gy * CELL >= H) continue;
+    for (let gx = cx - SCAN_RADIUS; gx <= cx + SCAN_RADIUS; gx++) {
+      if (gx < 0 || gx * CELL >= W) continue;
+      const bucket = grid[gy * ((W / CELL) | 0 + 1) + gx];
+      if (!bucket) continue;
+      for (let k = 0; k < bucket.length; k++) {
+        const o = soldiers[bucket[k]];
+        if (o.team === s.team || !o.alive) continue;
+        const dx = o.x - s.x, dy = o.y - s.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestD2) { bestD2 = d2; best = bucket[k]; }
+      }
+    }
+  }
+  return best;
+}
+
+function buildGrid() {
+  const gw = ((W / CELL) | 0) + 1;
+  const grid = new Array(gw * ((H / CELL) | 0) + 1);
+  for (let i = 0; i < soldiers.length; i++) {
+    const s = soldiers[i];
+    if (!s.alive) continue;
+    const gx = Math.min(gw - 1, Math.max(0, (s.x / CELL) | 0));
+    const gy = Math.min(((H / CELL) | 0), Math.max(0, (s.y / CELL) | 0));
+    const key = gy * gw + gx;
+    (grid[key] || (grid[key] = [])).push(i);
+  }
+  return { grid, gw };
+}
+
+function step(dt, grid, gw) {
+  let aliveBlue = 0, aliveRed = 0;
+  let cxBlue = 0, cyBlue = 0, cxRed = 0, cyRed = 0;
+  for (let i = 0; i < soldiers.length; i++) {
+    const s = soldiers[i];
+    if (!s.alive) continue;
+    if (s.team === 0) { cxBlue += s.x; cyBlue += s.y; }
+    else { cxRed += s.x; cyRed += s.y; }
+  }
+  const bCount = soldiers.reduce((a, s) => a + (s.alive && s.team === 0 ? 1 : 0), 0);
+  const rCount = soldiers.reduce((a, s) => a + (s.alive && s.team === 1 ? 1 : 0), 0);
+  const tgtBlue = bCount ? { x: cxBlue / bCount, y: cyBlue / bCount } : null;
+  const tgtRed  = rCount ? { x: cxRed / rCount,  y: cyRed / rCount }  : null;
+
+  for (let i = 0; i < soldiers.length; i++) {
+    const s = soldiers[i];
+    if (!s.alive) continue;
+    if (s.team === 0) aliveBlue++; else aliveRed++;
+
+    if (s.target < 0 || !soldiers[s.target].alive ||
+        Math.abs(soldiers[s.target].x - s.x) > CELL * 5) {
+      if (s.scanCd <= 0) {
+        s.target = nearestEnemy(s, grid);
+        s.scanCd = SCAN_COOLDOWN;
+      }
+    }
+    s.scanCd -= dt;
+
+    let ax = 0, ay = 0;
+    const t = s.target >= 0 ? soldiers[s.target] : null;
+    if (t) {
+      const dx = t.x - s.x, dy = t.y - s.y;
+      const d = Math.sqrt(dx * dx + dy * dy) || 1;
+      ax = (dx / d) * MAX_SPEED;
+      ay = (dy / d) * MAX_SPEED;
+      if (d < FIGHT_RANGE) {
+        ax *= -0.3; ay *= -0.3;
+        if (s.cooldown <= 0) {
+          t.hp -= DAMAGE_MIN + Math.random() * (DAMAGE_MAX - DAMAGE_MIN);
+          s.cooldown = ATTACK_CD;
+          if (t.hp <= 0) t.alive = false;
+        }
+      }
+    } else {
+      s.wanderPhase += dt * 2;
+      const goal = s.team === 0 ? tgtRed : tgtBlue;
+      if (goal) {
+        const dx = goal.x - s.x, dy = goal.y - s.y;
+        const d = Math.sqrt(dx * dx + dy * dy) || 1;
+        ax = (dx / d) * MAX_SPEED * 0.85;
+        ay = (dy / d) * MAX_SPEED * 0.85;
+      } else {
+        ax = Math.cos(s.wanderPhase) * MAX_SPEED * 0.25;
+        ay = Math.sin(s.wanderPhase) * MAX_SPEED * 0.25;
+      }
+    }
+
+    const cellX = (s.x / CELL) | 0, cellY = (s.y / CELL) | 0;
+    let sepX = 0, sepY = 0;
+    for (let gy = cellY - 1; gy <= cellY + 1; gy++) {
+      const bucket = grid[gy * gw + cellX];
+      if (!bucket) continue;
+      for (let k = 0; k < bucket.length; k++) {
+        const j = bucket[k];
+        if (j === i) continue;
+        const o = soldiers[j];
+        if (!o.alive) continue;
+        const dx = s.x - o.x, dy = s.y - o.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < SEPARATION * SEPARATION && d2 > 0.0001) {
+          const d = Math.sqrt(d2);
+          sepX += (dx / d) * (SEPARATION - d);
+          sepY += (dy / d) * (SEPARATION - d);
+        }
+      }
+    }
+    ax += sepX * SEP_FORCE; ay += sepY * SEP_FORCE;
+
+    s.vx += (ax - s.vx) * Math.min(1, dt * 5);
+    s.vy += (ay - s.vy) * Math.min(1, dt * 5);
+    s.x += s.vx * dt;
+    s.y += s.vy * dt;
+    if (s.x < SOLDIER_R) { s.x = SOLDIER_R; s.vx = Math.abs(s.vx); }
+    if (s.x > W - SOLDIER_R) { s.x = W - SOLDIER_R; s.vx = -Math.abs(s.vx); }
+    if (s.y < SOLDIER_R) { s.y = SOLDIER_R; s.vy = Math.abs(s.vy); }
+    if (s.y > H - SOLDIER_R) { s.y = H - SOLDIER_R; s.vy = -Math.abs(s.vy); }
+    s.cooldown -= dt;
+  }
+
+  elBlue.textContent = aliveBlue;
+  elRed.textContent = aliveRed;
+  if (aliveBlue === 0 && aliveRed === 0) elWinner.textContent = "Égalité !";
+  else if (aliveBlue === 0) elWinner.textContent = "🏆 Armée rouge";
+  else if (aliveRed === 0) elWinner.textContent = "🏆 Armée bleue";
+}
+
+function render() {
+  if (!elTrails.checked) {
+    ctx.fillStyle = "#0b0e14";
+    ctx.fillRect(0, 0, W, H);
+  }
+  const w = Math.max(2, SOLDIER_R * 2);
+  for (let team = 0; team < 2; team++) {
+    ctx.fillStyle = COLORS[team].body;
+    for (let i = 0; i < soldiers.length; i++) {
+      const s = soldiers[i];
+      if (!s.alive || s.team !== team) continue;
+      ctx.fillRect(s.x - SOLDIER_R, s.y - SOLDIER_R, w, w);
+    }
+  }
+}
+
+function frame(now) {
+  const dt = Math.min(0.05, (now - lastTime) / 1000 || 0.016);
+  lastTime = now;
+  fpsAccum += dt; fpsFrames++;
+  if (fpsAccum > 0.5) {
+    elFps.textContent = Math.round(fpsFrames / fpsAccum) + " FPS";
+    fpsAccum = 0; fpsFrames = 0;
+  }
+  if (!paused) {
+    for (let k = 0; k < SIM_SPEED; k++) {
+      const { grid, gw } = buildGrid();
+      step(dt, grid, gw);
+    }
+    render();
+  }
+  requestAnimationFrame(frame);
+}
+
+document.getElementById("restart").addEventListener("click", reset);
+document.getElementById("pause").addEventListener("click", function () {
+  paused = !paused;
+  this.textContent = paused ? "▶ Reprendre" : "⏸ Pause";
+});
+reset();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
