@@ -9,4 +9,6 @@ Chaque armée comprend 3 bataillons :
 
 Chaque bataillon est mené par un **commandant** (★) qui accorde +30 % de dégâts aux soldats proches de lui (90 px).
 
+Physique d'engagement : les unités ne se superposent pas ; deux alliés serrés à moins de 2 px forment un lien infranchissable pour l'ennemi, que les alliés peuvent traverser.
+
 Ouvrir `index.html` pour lancer la démo.
